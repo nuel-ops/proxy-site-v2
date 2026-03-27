@@ -1,0 +1,160 @@
+const express = require('express');
+const axios = require('axios');
+const fs = require('fs');
+require('dotenv').config();
+
+const app = express();
+app.use(express.json());
+
+// Database Simulation (Saves to a file named db.json)
+const dbFile = './db.json';
+if (!fs.existsSync(dbFile)) fs.writeFileSync(dbFile, JSON.stringify({ users: [] }));
+
+// --- THE ENHANCED BLACK DASHBOARD ---
+const html = `
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Elite Proxy Store</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background: #050505; color: white; font-family: sans-serif; }
+        .glass { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.1); }
+    </style>
+</head>
+<body class="p-6 md:p-12">
+    <div class="max-w-6xl mx-auto">
+        <h1 class="text-4xl font-black text-blue-500 mb-12 italic">PROXY_CORE</h1>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-10">
+            <!-- BUY SECTION -->
+            <div class="lg:col-span-1 space-y-6">
+                <h2 class="text-xl font-bold">Purchase Plan</h2>
+                <div class="glass p-6 rounded-2xl">
+                    <p class="text-sm text-gray-400 mb-1">Residential Starter</p>
+                    <p class="text-3xl font-bold mb-6">$10 <span class="text-sm text-gray-500">/ 1GB</span></p>
+                    
+                    <label class="text-xs text-gray-500 uppercase font-bold">M-Pesa Number</label>
+                    <input id="phone" type="text" placeholder="2547XXXXXXXX" class="w-full bg-black border border-zinc-800 p-3 rounded-xl mt-2 mb-4 outline-none focus:border-blue-500">
+                    
+                    <button onclick="payMpesa()" id="payBtn" class="w-full bg-blue-600 py-4 rounded-xl font-bold hover:bg-blue-700 transition">Pay with M-Pesa</button>
+                </div>
+            </div>
+
+            <!-- MY PROXIES SECTION -->
+            <div class="lg:col-span-2">
+                <h2 class="text-xl font-bold mb-6">My Active Proxies</h2>
+                <div id="proxyList" class="space-y-4">
+                    <div class="glass p-8 rounded-2xl text-center text-gray-500">
+                        No active proxies. Purchase a plan to get started.
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        async function payMpesa() {
+            const phone = document.getElementById('phone').value;
+            const btn = document.getElementById('payBtn');
+            if(!phone.startsWith('254')) return alert('Use format 2547...');
+
+            btn.innerText = "Processing...";
+            btn.disabled = true;
+
+            try {
+                const res = await fetch('/api/pay/mpesa', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ phone, amount: 1 }) 
+                });
+                const data = await res.json();
+                alert(data.message);
+                
+                // Refresh list after 10 seconds (Simulating payment delay)
+                setTimeout(loadProxies, 10000);
+            } catch (e) { alert('Error connecting to server'); }
+            
+            btn.innerText = "Pay with M-Pesa";
+            btn.disabled = false;
+        }
+
+        async function loadProxies() {
+            const res = await fetch('/api/my-proxies');
+            const proxies = await res.json();
+            const container = document.getElementById('proxyList');
+            
+            if(proxies.length > 0) {
+                container.innerHTML = proxies.map(p => \`
+                    <div class="glass p-4 rounded-xl flex justify-between items-center border-l-4 border-blue-500">
+                        <div>
+                            <p class="text-xs text-gray-500 uppercase font-bold">Proxy Address</p>
+                            <p class="font-mono text-blue-400">\${p.ip}:\${p.port}</p>
+                        </div>
+                        <div class="text-right">
+                            <p class="text-xs text-gray-500 uppercase font-bold">Auth</p>
+                            <p class="text-sm">\${p.user}:\${p.pass}</p>
+                        </div>
+                    </div>
+                \`).join('');
+            }
+        }
+        window.onload = loadProxies;
+    </script>
+</body>
+</html>
+`;
+
+// --- BACKEND LOGIC ---
+
+// 1. Helper: Get M-Pesa Access Token
+async function getMpesaToken() {
+    const auth = Buffer.from(\`\${process.env.MPESA_KEY}:\${process.env.MPESA_SECRET}\`).toString('base64');
+    const res = await axios.get('https://sandbox.safaricom.co.ke', {
+        headers: { Authorization: \`Basic \${auth}\` }
+    });
+    return res.data.access_token;
+}
+
+// 2. M-Pesa STK Push Route
+app.post('/api/pay/mpesa', async (req, res) => {
+    try {
+        const token = await getMpesaToken();
+        const date = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+        const password = Buffer.from(\`174379\${process.env.MPESA_PASSKEY}\${date}\`).toString('base64');
+
+        // Note: Using Sandbox Shortcode 174379
+        await axios.post('https://sandbox.safaricom.co.ke', {
+            BusinessShortCode: 174379,
+            Password: password,
+            Timestamp: date,
+            TransactionType: "CustomerPayBillOnline",
+            Amount: req.body.amount,
+            PartyA: req.body.phone,
+            PartyB: 174379,
+            PhoneNumber: req.body.phone,
+            CallBackURL: "https://your-domain.com",
+            AccountReference: "ProxyStore",
+            TransactionDesc: "Buying Proxy"
+        }, { headers: { Authorization: \`Bearer \${token}\` } });
+
+        // Simulating immediate database update for this demo
+        const db = JSON.parse(fs.readFileSync(dbFile));
+        db.users.push({ ip: '192.168.1.' + Math.floor(Math.random()*255), port: '8080', user: 'admin', pass: 'pass123' });
+        fs.writeFileSync(dbFile, JSON.stringify(db));
+
+        res.json({ message: "STK Push Sent! Enter PIN on your phone." });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ message: "STK Push failed. Check API keys." });
+    }
+});
+
+// 3. Fetch Proxies Route
+app.get('/api/my-proxies', (req, res) => {
+    const db = JSON.parse(fs.readFileSync(dbFile));
+    res.json(db.users);
+});
+
+app.get('/', (req, res) => res.send(html));
+app.listen(process.env.PORT || 3000, () => console.log("Server Running..."));
